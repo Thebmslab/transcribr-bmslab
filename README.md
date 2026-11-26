@@ -5,10 +5,10 @@
 **Transcription and speaker diarization that runs entirely in your browser.**
 No server, no install, no upload. Your audio never leaves your machine.
 
-[![Test and deploy](https://github.com/PeterSlijkhuis/transcribr-web/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/PeterSlijkhuis/transcribr-web/actions/workflows/deploy-pages.yml)
-[![Live on GitHub Pages](https://img.shields.io/badge/demo-live-brightgreen)](https://peterslijkhuis.github.io/transcribr-web/)
+[![Test and deploy](https://github.com/thebmslab/transcribr-bmslab/actions/workflows/deploy-pages.yml/badge.svg)](https://github.com/thebmslab/transcribr-bmslab/actions/workflows/deploy-pages.yml)
+[![Live on GitHub Pages](https://img.shields.io/badge/demo-live-brightgreen)](https://thebmslab.github.io/transcribr-bmslab/)
 
-### [→ Try it live](https://peterslijkhuis.github.io/transcribr-web/)
+### [→ Try it live](https://thebmslab.github.io/transcribr-bmslab/)
 
 <sub>Desktop Chrome, Edge, Firefox or Safari</sub>
 
