@@ -6,12 +6,12 @@
 // diarize in the sherpa worker while transcribing in the whisper worker,
 // merge here.
 import { assignSpeakers } from "./merge.js";
-import { speakerCount, fmtClock, renameSpeakers, timeLeft, estimate } from "./shared.js";
+import { speakerCount, fmtClock, renameSpeakers, timeLeft, estimate, NLLB_CODES } from "./shared.js";
 import { downloadCsv } from "./export/csv.js";
+import { putTranscript, deleteTranscript, allTranscripts, transcriptRecord } from "./saved.js";
 import { downloadJson } from "./export/json.js";
 import { downloadSrt } from "./export/srt.js";
 import { downloadDocx } from "./export/docx.js";
-import { mountFlappyGame } from "./flappy.js";
 
 const SAMPLE_RATE = 16000; // both engines take 16kHz mono
 const LONG_RECORDING_WARN_SEC = 60 * 60; // soft warning threshold, see spec
@@ -38,6 +38,8 @@ const engineHint = document.getElementById("engine-hint");
 const gpuPrefSelect = document.getElementById("gpu-pref");
 const gpuPrefHint = document.getElementById("gpu-pref-hint");
 const translateInput = document.getElementById("translate");
+const translateFrom = document.getElementById("translate-from");
+const translateTo = document.getElementById("translate-to");
 
 // Language names in the visitor's own language, sorted; the code is the
 // fallback where the browser has no name for it. whisper.cpp says "jw" for
@@ -53,9 +55,18 @@ const translateInput = document.getElementById("translate");
       return name && name !== code ? name : ENGLISH[code] || code;
     } catch (e) { return ENGLISH[code] || code; }
   };
-  LANGUAGES.map((code) => [code, nameOf(code)])
-    .sort((a, b) => a[1].localeCompare(b[1]))
-    .forEach(([code, name]) => languageInput.add(new Option(name, code)));
+  const sorted = LANGUAGES.map((code) => [code, nameOf(code)]).sort((a, b) => a[1].localeCompare(b[1]));
+  sorted.forEach(([code, name]) => languageInput.add(new Option(name, code)));
+  // The editor's Translate pickers: the same names, minus the few the
+  // translation model doesn't know.
+  for (const select of [translateFrom, translateTo, translateInput]) {
+    sorted.filter(([code]) => NLLB_CODES[code]).forEach(([code, name]) => select.add(new Option(name, code)));
+  }
+  translateTo.value = NLLB_CODES[savedSetting("translate-to")] ? savedSetting("translate-to") : "en";
+  if (NLLB_CODES[savedSetting("translate")]) translateInput.value = savedSetting("translate");
+  translateInput.addEventListener("change", () => {
+    try { localStorage.setItem("translate", translateInput.value); } catch (e) {}
+  });
   // Remembered per browser, like the model: most people transcribe one language.
   const saved = savedSetting("language");
   if (saved && LANGUAGES.includes(saved)) languageInput.value = saved;
@@ -336,15 +347,13 @@ function selectedModel(choice = modelSelect.value) {
 
 // The GPU engine only covers tiers with an ONNX export (manifest `onnx`);
 // anything else stays on whisper.cpp.
-function useGpu(model, translate = translateInput.checked) {
-  // large-v3-turbo was trained without translation data, so a tier marked
-  // onnxNoTranslate goes to the CPU model when Translate is on.
-  return engineSelect.value !== "cpu" && gpuAvailable() && Boolean(model.onnx) && !(translate && model.onnxNoTranslate);
+function useGpu(model) {
+  return engineSelect.value !== "cpu" && gpuAvailable() && Boolean(model.onnx);
 }
 
 function asrEngine(job) {
   const opts = job ? job.opts : {};
-  return useGpu(selectedModel(opts.model), opts.translate) ? gpu : whisper;
+  return useGpu(selectedModel(opts.model)) ? gpu : whisper;
 }
 
 // Seconds of audio handled per second, for the estimate shown before a file
@@ -364,7 +373,7 @@ function saveSpeed(key, audioSec, workSec) {
 function updateEstimate(li) {
   if (!manifest || !li.durationSec) return;
   const model = selectedModel(li.querySelector(".staged-model").value);
-  const onGpu = useGpu(model, li.querySelector(".staged-translate").checked);
+  const onGpu = useGpu(model);
   const solo = li.querySelector(".staged-speakers").value === "1"; // no speaker detection
   li.querySelector(".staged-estimate").textContent =
     `Takes ${estimate(li.durationSec, speed(`${model.id}:${onGpu ? "gpu" : "cpu"}`), solo ? Infinity : speed("diar"))} with ${model.label.split(" (")[0]} on the ${onGpu ? "graphics card" : "processor"}`;
@@ -494,7 +503,7 @@ const MAX_PARALLEL_FILES = 3;
 const diarizers = [sherpa];
 
 function parallelFiles(next) {
-  if (!manifest || !next || !useGpu(selectedModel(next.opts.model), next.opts.translate)) return 1;
+  if (!manifest || !next || !useGpu(selectedModel(next.opts.model))) return 1;
   return Math.max(1, Math.min(MAX_PARALLEL_FILES, hardware.cores - 2));
 }
 
@@ -575,7 +584,8 @@ function updateDoneStatus(job) {
   if (job.status !== "done") return;
   const n = speakerCount(job.rows);
   const took = job.tookSec ? `, took ${fmtClock(job.tookSec)}` : "";
-  setStatus(job, job.rows.length ? `Done: ${n} speaker${n === 1 ? "" : "s"}, ${fmtClock(job.durationSec)} long${took}` : "Done: no speech found");
+  const failed = job.translateError ? `. Not translated: ${job.translateError}` : "";
+  setStatus(job, job.rows.length ? `Done: ${n} speaker${n === 1 ? "" : "s"}, ${fmtClock(job.durationSec)} long${took}${failed}` : "Done: no speech found");
 }
 
 // ---- Downloads -------------------------------------------------------------
@@ -600,7 +610,7 @@ function exportMenu(job, summaryClass) {
     docx: () => downloadDocx(baseName, rows(), `${baseName}_transcript.docx`, editorLayout.value === "lines"),
     srt: () => downloadSrt(rows(), `${baseName}_transcript.srt`),
     csv: () => downloadCsv(rows(), `${baseName}_transcript.csv`),
-    json: () => downloadJson(job.name, job.durationSec, rows(), { model: job.model, translated: job.translate }, `${baseName}_transcript.json`),
+    json: () => downloadJson(job.name, job.durationSec, rows(), { model: job.model, translatedTo: job.translatedTo }, `${baseName}_transcript.json`),
   };
   for (const [kind, run] of Object.entries(actions)) {
     menu.querySelector(`.export-${kind}`).addEventListener("click", () => {
@@ -647,11 +657,26 @@ const replaceText = document.getElementById("replace-text");
 const findCount = document.getElementById("find-count");
 let current = null; // the job open in the editor
 
+// A transcript restored from an earlier session has no audio: picking the
+// recording again turns playback back on.
+const editorAudioPick = document.getElementById("editor-audio-pick");
+editorAudioPick.querySelector("input").addEventListener("change", (e) => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (!file || !current) return;
+  current.file = file;
+  current.url = URL.createObjectURL(file);
+  editorAudio.src = current.url;
+  editorAudioPick.hidden = true;
+});
+
 function openEditor(job) {
   current = job;
   editorName.textContent = job.name;
   editorExport.replaceChildren(exportMenu(job, "btn btn-sm"));
-  if (editorAudio.src !== job.url) editorAudio.src = job.url;
+  if (!job.url) editorAudio.removeAttribute("src");
+  else if (editorAudio.src !== job.url) editorAudio.src = job.url;
+  editorAudioPick.hidden = !!job.url;
   editorAudio.playbackRate = +editorSpeed.value;
   undoBtn.disabled = !job.undo.length;
   findCount.textContent = "";
@@ -668,6 +693,7 @@ function openEditor(job) {
 // history entry openEditor pushed, if it's still there.
 editor.addEventListener("close", () => {
   editorAudio.pause();
+  if (current) saveJob(current, 0);
   current = null;
   if (history.state && history.state.editor) history.back();
 });
@@ -687,6 +713,9 @@ editor.addEventListener("cancel", (e) => {
   } else if (!findBar.hidden) {
     e.preventDefault();
     showFind(false);
+  } else if (!translateBar.hidden) {
+    e.preventDefault();
+    showTranslate(false);
   }
 });
 
@@ -700,6 +729,7 @@ function render(job) {
 // Re-render after any change to rows or speakers.
 function changed(job) {
   updateDoneStatus(job);
+  saveJob(job);
   render(job);
 }
 
@@ -709,7 +739,7 @@ function changed(job) {
 // not a single letter.
 
 function checkpoint(job) {
-  job.undo.push(structuredClone({ rows: job.rows, names: job.names, extraSpeakers: job.extraSpeakers }));
+  job.undo.push(structuredClone({ rows: job.rows, names: job.names, extraSpeakers: job.extraSpeakers, translatedTo: job.translatedTo }));
   if (job.undo.length > 200) job.undo.shift();
   job.typingKey = null;
   undoBtn.disabled = false;
@@ -949,6 +979,7 @@ function renderTranscript(job) {
     text.addEventListener("input", () => {
       checkpointTyping(job, row);
       row.transcribed_text = text.value;
+      saveJob(job);
       autosize(text);
       refreshFind();
     });
@@ -1010,10 +1041,6 @@ editor.addEventListener("keydown", (e) => {
   }
 });
 
-// Edits and finished transcripts live only in this tab.
-window.addEventListener("beforeunload", (e) => {
-  if (jobList.querySelector('.job[data-status="done"]')) e.preventDefault();
-});
 
 // ---- Find & replace --------------------------------------------------------
 // Every match is highlighted in a layer drawn over the text boxes (a
@@ -1153,6 +1180,120 @@ document.getElementById("replace-all").addEventListener("click", () => {
   findCount.textContent = `Replaced ${n}`;
 });
 
+// ---- Translate -------------------------------------------------------------
+// Any-to-any translation of the open transcript, in the browser
+// (engines/translate-worker.js). It rewrites the lines in place, so the
+// editor and every download show the translation; Undo brings the original
+// back. Whisper's own "Translate to English" only goes one way, which is why
+// this is a separate model.
+
+const translator = new Engine("engines/translate-worker.js", "translation engine", "module");
+const translateBar = document.getElementById("translate-bar");
+const translateToggle = document.getElementById("translate-toggle");
+const translateRun = document.getElementById("translate-run");
+const translateStatus = document.getElementById("translate-status");
+const translateProgress = document.getElementById("translate-progress");
+let translating = null; // the job being translated in the editor
+let translatorTurn = Promise.resolve();
+let translatorGpuFailed = false;
+
+// One translation at a time: the worker answers one request at once, and
+// files finishing in parallel or the editor may all ask. src may be unknown
+// (auto-detect on the graphics card); the model then reads it as English
+// but usually still translates. ponytail: GPU Whisper doesn't report the
+// language it detected; pass it through gpu-worker.js if this guess hurts.
+// It runs on the graphics card under the same settings as Whisper, and
+// falls back to the processor for good if the card fails.
+function translateTexts(texts, src, tgt, onProgress) {
+  const attempt = async () => {
+    const gpu = !translatorGpuFailed && engineSelect.value !== "cpu" && gpuAvailable();
+    try {
+      await translator.load(await loadManifest(), onProgress, { gpu, powerPreference: gpuPref() });
+      const msg = { type: "translate", texts, src: NLLB_CODES[src], tgt: NLLB_CODES[tgt] };
+      return (await translator.request(msg, [], onProgress)).texts;
+    } catch (err) {
+      if (!gpu) throw err;
+      console.warn("Translation on the graphics card failed, using the processor:", err);
+      translatorGpuFailed = true;
+      translator.crash(err);
+      return attempt();
+    }
+  };
+  const run = translatorTurn.then(attempt);
+  translatorTurn = run.catch(() => {});
+  return run;
+}
+
+function showTranslate(show) {
+  translateBar.hidden = !show;
+  translateToggle.setAttribute("aria-expanded", String(show));
+  if (!show || translating) return;
+  // Start from the transcript's current language, when it's known.
+  const lang = current.translatedTo || current.language;
+  if (NLLB_CODES[lang]) translateFrom.value = lang;
+  translateStatus.textContent = "";
+  translateFrom.focus();
+}
+translateToggle.addEventListener("click", () => showTranslate(translateBar.hidden));
+document.getElementById("translate-close").addEventListener("click", () => showTranslate(false));
+translateTo.addEventListener("change", () => {
+  try { localStorage.setItem("translate-to", translateTo.value); } catch (e) {}
+});
+
+// Turns the translation worker's progress into [status text, fraction],
+// the fraction undefined where there's nothing to measure. One per run, as
+// it times the translating for the time-left guess.
+function translationStatus() {
+  let since = null;
+  return (p) => {
+    if (p.preparing) return ["Preparing the translation model, which can take a minute", undefined];
+    if (p.done === undefined) {
+      const size = p.total ? `: ${mb(p.loaded)} of ${mb(p.total)} MB` : "";
+      return [`Downloading the translation model${size} (first time only)`, p.total ? p.loaded / p.total : undefined];
+    }
+    since ??= performance.now();
+    const left = timeLeft((performance.now() - since) / 1000, p.done / p.total);
+    return [`Translating line ${p.done} of ${p.total}${left ? `, ${left}` : ""}`, p.done / p.total];
+  };
+}
+
+translateRun.addEventListener("click", async () => {
+  const job = current;
+  const src = translateFrom.value;
+  const tgt = translateTo.value;
+  if (src === tgt) {
+    translateStatus.textContent = "Pick two different languages.";
+    return;
+  }
+  // Lines are matched back by object, so edits made meanwhile don't shift them.
+  const rows = job.rows.slice();
+  translating = job;
+  translateRun.disabled = true;
+  translateStatus.textContent = "Starting the translation model\u2026";
+  try {
+    const status = translationStatus();
+    const texts = await translateTexts(rows.map((r) => r.transcribed_text), src, tgt, (p) => {
+      const [text, fraction] = status(p);
+      translateStatus.textContent = text;
+      translateProgress.hidden = fraction === undefined;
+      if (fraction !== undefined) translateProgress.value = fraction;
+    });
+    checkpoint(job);
+    rows.forEach((r, i) => (r.transcribed_text = texts[i]));
+    job.translatedTo = tgt;
+    if (current === job) changed(job);
+    else saveJob(job, 0);
+    translateStatus.textContent = "Translated. Undo brings back the original.";
+  } catch (err) {
+    console.error("translation failed:", err);
+    translateStatus.textContent = `Translation failed: ${err.message}`;
+  } finally {
+    translating = null;
+    translateRun.disabled = false;
+    translateProgress.hidden = true;
+  }
+});
+
 // ---- Finished jobs -----------------------------------------------------------
 
 function finishJob(job) {
@@ -1160,7 +1301,8 @@ function finishJob(job) {
   updateDoneStatus(job);
   job.el.dataset.status = "done";
   if (!job.rows.length) return;
-  job.url = URL.createObjectURL(job.file);
+  if (job.file) job.url = URL.createObjectURL(job.file);
+  saveJob(job, 0);
   const actions = job.el.querySelector(".job-actions");
   actions.querySelector(".job-open").addEventListener("click", () => openEditor(job));
   actions.append(exportMenu(job, "btn btn-sm btn-ghost"));
@@ -1204,7 +1346,6 @@ async function processJob(job) {
   job.status = "processing";
   job.el.dataset.status = "processing";
   const { language, numSpeakers } = job.opts;
-  job.translate = job.opts.translate;
   const jobStart = performance.now();
 
   startEstimatedProgress(job, "Decoding audio", 1500);
@@ -1261,7 +1402,7 @@ async function processJob(job) {
 
   const transcribe = async () => {
     const model = selectedModel(job.opts.model);
-    const onGpu = useGpu(model, job.translate);
+    const onGpu = useGpu(model);
     const engine = onGpu ? gpu : whisper;
     job.model = onGpu ? `${model.onnx} (GPU)` : model.name;
     setStatus(job, "Transcribing");
@@ -1293,10 +1434,9 @@ async function processJob(job) {
     // the one it loaded. load() is a no-op if it is.
     await (onGpu ? loadGpu(onProgress) : engine.load(manifest, onProgress));
     if (onGpu) arm();
-    setGameAllowed(!onGpu);
     try {
       const result = await engine.request(
-        { type: "transcribe", samples, language, translate: job.translate, modelUrl: onGpu ? model.onnx : model.url, dtype: model.onnxDtype },
+        { type: "transcribe", samples, language, modelUrl: onGpu ? model.onnx : model.url, dtype: model.onnxDtype },
         // Keep a copy while on the GPU, in case it fails and the CPU retries.
         onGpu ? [] : [samples.buffer],
         onProgress
@@ -1305,7 +1445,6 @@ async function processJob(job) {
       return result;
     } finally {
       clearTimeout(watchdog);
-      setGameAllowed(true);
     }
   };
 
@@ -1342,6 +1481,27 @@ async function processJob(job) {
     const dsegs = diar.segments.map((s) => ({ s: s.start, e: s.end, spk: s.speaker }));
 
     job.rows = assignSpeakers(tr.segments, dsegs);
+    job.language = language !== "auto" ? language : tr.language;
+    // Transcribe in the spoken language, then translate the text: much
+    // better than Whisper's own translate, and not only into English.
+    // Undo in the editor brings back the original.
+    const target = job.opts.translateTo;
+    if (target && target !== job.language && job.rows.length) {
+      const status = translationStatus();
+      setStatus(job, "Waiting for the translation model");
+      // A failed translation keeps the transcript rather than failing the file.
+      try {
+        const texts = await translateTexts(job.rows.map((r) => r.transcribed_text), job.language, target, (p) =>
+          setStatus(job, ...status(p))
+        );
+        checkpoint(job);
+        job.rows.forEach((r, i) => (r.transcribed_text = texts[i]));
+        job.translatedTo = target;
+      } catch (err) {
+        console.error("translation failed:", err);
+        job.translateError = String((err && err.message) || err);
+      }
+    }
     job.tookSec = (performance.now() - jobStart) / 1000;
     finishJob(job);
   } finally {
@@ -1391,10 +1551,23 @@ function removeJob(job) {
   }
   stopEstimatedProgress(job);
   if (job.url) URL.revokeObjectURL(job.url);
+  clearTimeout(job.saveTimer);
+  job.removed = true;
+  deleteTranscript(job.id).catch((e) => console.warn("Saved transcript not deleted:", e));
   job.el.remove();
 }
 
-function addJob(file, opts) {
+// Finished transcripts and their edits are kept in this browser (saved.js).
+// Typing saves after a short pause rather than on every key.
+function saveJob(job, delayMs = 500) {
+  if (job.status !== "done" || !job.rows.length || job.removed) return;
+  clearTimeout(job.saveTimer);
+  job.saveTimer = setTimeout(() => {
+    putTranscript(transcriptRecord(job)).catch((e) => console.warn("Transcript not saved:", e));
+  }, delayMs);
+}
+
+function jobElement(name) {
   const li = document.createElement("li");
   li.className = "job";
   li.innerHTML = `
@@ -1408,14 +1581,34 @@ function addJob(file, opts) {
       <button type="button" class="btn btn-sm job-open">Open transcript</button>
     </div>
   `;
-  li.querySelector(".job-name").textContent = file.name;
+  li.querySelector(".job-name").textContent = name;
+  li.querySelector(".job-remove").setAttribute("aria-label", `Remove ${name}`);
   jobList.appendChild(li);
-  const job = { name: file.name, file, opts, el: li, rows: [], names: {}, extraSpeakers: [], durationSec: 0, undo: [] };
-  li.job = job;
-  li.querySelector(".job-remove").setAttribute("aria-label", `Remove ${file.name}`);
-  li.querySelector(".job-remove").onclick = () => removeJob(job);
+  return li;
+}
+
+function addJob(file, opts) {
+  const job = { id: crypto.randomUUID(), created: Date.now(), name: file.name, file, opts, rows: [], names: {}, extraSpeakers: [], durationSec: 0, undo: [] };
+  showJob(job);
   enqueue(job);
 }
+
+function showJob(job) {
+  job.el = jobElement(job.name);
+  job.el.job = job;
+  job.el.querySelector(".job-remove").onclick = () => removeJob(job);
+}
+
+// Transcripts saved in an earlier session come back as finished files.
+allTranscripts()
+  .then((saved) => {
+    for (const record of saved) {
+      const job = { ...record, undo: [] };
+      showJob(job);
+      finishJob(job);
+    }
+  })
+  .catch((e) => console.warn("Saved transcripts not loaded:", e));
 
 // Collapsing an element animates (CSS grid-rows trick on .collapsible-inner)
 // instead of an instant `hidden` toggle; `inert` keeps it out of the tab
@@ -1445,7 +1638,7 @@ function stageFile(file) {
     <label class="staged-field">Model </label>
     <label class="staged-field">Speakers <input type="number" class="staged-speakers" min="0" max="20" /></label>
     <label class="staged-field">Language </label>
-    <label class="checkbox-label"><input type="checkbox" class="staged-translate" /> Translate</label>
+    <label class="staged-field">Translate to </label>
     <button type="button" class="btn btn-sm btn-ghost">Remove</button>
   `;
   li.querySelector("strong").textContent = file.name;
@@ -1485,8 +1678,11 @@ function stageFile(file) {
   model.value = modelSelect.value;
   model.onchange = () => updateEstimate(li);
   li.querySelectorAll(".staged-field")[0].appendChild(model);
-  li.querySelector(".staged-translate").checked = translateInput.checked;
-  li.querySelector(".staged-translate").onchange = () => updateEstimate(li);
+  const translateTo = translateInput.cloneNode(true);
+  translateTo.removeAttribute("id");
+  translateTo.className = "staged-translate";
+  translateTo.value = translateInput.value;
+  li.querySelectorAll(".staged-field")[3].appendChild(translateTo);
   li.querySelector("button").setAttribute("aria-label", `Remove ${file.name}`);
   li.querySelector("button").onclick = () => {
     li.remove();
@@ -1501,7 +1697,7 @@ startButton.addEventListener("click", () => {
     addJob(li.file, {
       numSpeakers: Math.min(20, Math.max(0, parseInt(li.querySelector(".staged-speakers").value, 10) || 0)),
       language: li.querySelector(".staged-language").value || "auto",
-      translate: li.querySelector(".staged-translate").checked,
+      translateTo: li.querySelector(".staged-translate").value,
       model: li.querySelector(".staged-model").value,
       longOk: li.querySelector(".staged-long") !== null, // warned in the list, so don't stop the queue to ask again
     });
@@ -1516,7 +1712,7 @@ for (const [input, cls, prop] of [
   [modelSelect, "staged-model", "value"],
   [numSpeakersInput, "staged-speakers", "value"],
   [languageInput, "staged-language", "value"],
-  [translateInput, "staged-translate", "checked"],
+  [translateInput, "staged-translate", "value"],
 ]) {
   input.addEventListener("input", () => {
     for (const li of stagedList.children) {
@@ -1528,6 +1724,9 @@ for (const [input, cls, prop] of [
 
 function queueFiles(fileList) {
   if (fileInput.disabled) return;
+  // Ask the browser not to clear the saved engines and models when disk
+  // space runs low. Chrome decides silently, Firefox asks once.
+  navigator.storage?.persisted?.().then((kept) => kept || navigator.storage.persist()).catch((e) => console.warn("Persistent storage request failed:", e));
   for (const file of fileList) stageFile(file);
   updateStaged();
 }
@@ -1564,6 +1763,9 @@ document.getElementById("settings-open").addEventListener("click", () => {
   showCacheSize();
 });
 
+const aboutDialog = document.getElementById("about-dialog");
+document.getElementById("about-open").addEventListener("click", () => aboutDialog.showModal());
+
 const cacheSize = document.getElementById("cache-size");
 const cacheClear = document.getElementById("cache-clear");
 async function showCacheSize() {
@@ -1596,43 +1798,20 @@ function updateClearDone() {
 clearDone.addEventListener("click", () => {
   const jobs = finishedJobs();
   const n = jobs.length;
-  if (!confirm(`Remove ${n} finished file${n === 1 ? "" : "s"}? Their transcripts are gone for good unless you downloaded them.`)) return;
+  if (!confirm(`Remove ${n} finished file${n === 1 ? "" : "s"}? Their transcripts are deleted from this browser for good unless you downloaded them.`)) return;
   for (const job of jobs) removeJob(job);
   updateClearDone();
 });
 new MutationObserver(updateClearDone).observe(jobList, { subtree: true, attributes: true, attributeFilter: ["data-status"], childList: true });
 
-// Everything lives in this tab, so ask before it closes with files in it.
+// Finished transcripts are saved, but files still waiting or running are
+// not, so ask before the tab closes with any of those in the list.
 window.addEventListener("beforeunload", (e) => {
-  if (!jobList.querySelector(".job")) return;
+  if (finishedJobs().length === jobList.children.length) return;
   e.preventDefault();
   e.returnValue = "";
 });
 themeSelect.addEventListener("change", () => setTheme(themeSelect.value));
-
-const gameToggle = document.getElementById("game-toggle");
-const flappyCanvas = document.getElementById("flappy-canvas");
-let stopGame = null;
-gameToggle.addEventListener("click", () => {
-  if (stopGame) {
-    stopGame();
-    stopGame = null;
-    flappyCanvas.hidden = true;
-    gameToggle.textContent = "\u{1F3AE} Play while you wait";
-  } else {
-    flappyCanvas.hidden = false;
-    gameToggle.textContent = "Hide game";
-    stopGame = mountFlappyGame(flappyCanvas);
-    gameToggle.blur(); // so space flaps instead of pressing "Hide game"
-  }
-});
-
-// The graphics card can't draw the game smoothly while it transcribes, so
-// the game closes and its button hides until the file is done.
-function setGameAllowed(allowed) {
-  if (!allowed && stopGame) gameToggle.click();
-  gameToggle.hidden = !allowed;
-}
 
 if (checkCompat()) {
   engineBanner.hidden = false;
@@ -1646,7 +1825,6 @@ loadManifest()
   })
   .catch(() => {}); // ensureEngines retries and reports
 
-translateInput.addEventListener("change", updateModelHint);
 gpuPrefSelect.addEventListener("change", async () => {
   try { localStorage.setItem("gpuPref", gpuPrefSelect.value); } catch (e) {}
   await detectGpu();
