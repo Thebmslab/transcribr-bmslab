@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="description" content="Transcription and speaker diarization that runs entirely in your browser. No server, no upload, nothing leaves your machine." />
+  <meta name="description" content="Transcribe, translate and pseudonymize interviews entirely in your browser. No server, no upload, nothing leaves your machine." />
   <meta name="theme-color" content="#f6f7fb" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0b1120" media="(prefers-color-scheme: dark)" />
-  <title>Transcribr</title>
+  <title>Transcribr: private transcription in your browser</title>
+  <meta property="og:title" content="Transcribr" />
+  <meta property="og:description" content="Transcribe, translate and pseudonymize interviews entirely in your browser. Nothing leaves your machine." />
+  <meta property="og:image" content="logos/icon-512.png" />
   <!-- Must load first: makes the page cross-origin-isolated on hosts that
        can't set COOP/COEP headers (GitHub Pages), reloading once if needed. -->
   <script src="coi-serviceworker.js"></script>
@@ -14,7 +17,7 @@
   <link rel="manifest" href="manifest.webmanifest" />
   <link rel="icon" type="image/png" href="logos/icon-192.png" />
   <link rel="apple-touch-icon" href="logos/apple-touch-icon.png" />
-  <!-- Theme: "system" follows the OS; the choice is remembered per browser.
+  <!-- Theme: light unless changed in Settings ("system" follows the OS); the choice is remembered per browser.
        Inline and in <head> so the page never flashes the wrong theme. -->
   <script>
     function setTheme(pref) {
@@ -22,7 +25,7 @@
       applyTheme();
     }
     function themePref() {
-      try { return localStorage.getItem("theme") || "system"; } catch (e) { return "system"; }
+      try { return localStorage.getItem("theme") || "light"; } catch (e) { return "light"; }
     }
     function applyTheme() {
       const pref = themePref();
@@ -34,12 +37,20 @@
   </script>
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to your files</a>
   <header class="hero">
-    <button type="button" id="settings-open" class="settings-open" aria-haspopup="dialog">&#9881;&#65039; Settings</button>
-    <p class="hero-eyebrow">&#127897;&#65039; Speech to text, speakers included</p>
-    <h1>Transcribr</h1>
-    <p class="subtitle">Transcription with speaker detection, entirely in your browser. Nothing you pick leaves your computer. Desktop Chrome, Edge, Firefox or Safari.</p>
-    <p class="privacy-badge">&#128274; 100% local: your audio is never uploaded. Only the transcription engine itself (not your files) is downloaded, once, from Hugging Face.</p>
+    <button type="button" id="settings-open" class="settings-open" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
+    <p class="hero-eyebrow">For interviews, focus groups and meetings</p>
+    <div class="hero-intro">
+      <h1>Transcribr</h1>
+      <p class="subtitle">Transcribe, translate and pseudonymize recordings and documents, entirely in your browser. Desktop Chrome, Edge, Firefox or Safari.</p>
+      <p class="privacy-badge"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>100% local: your recordings and texts are never uploaded. Only the engines and models (not your files) are downloaded, once, and kept in your browser.</p>
+    </div>
+    <ol class="hero-steps">
+      <li><strong>Transcribe</strong><span>Speech to text with speakers and word timings, in 99 languages.</span></li>
+      <li><strong>Translate</strong><span>The finished transcript into any of 97 languages, sentence by sentence.</span></li>
+      <li><strong>Pseudonymize</strong><span>Names, places, e-mail addresses and phone numbers become placeholders like <span class="nowrap">[PERSON 1]</span>.</span></li>
+    </ol>
   </header>
 
   <div id="compat-banner" class="banner banner-error" hidden></div>
@@ -52,17 +63,33 @@
     <progress id="engine-progress" max="1" value="0" hidden></progress>
   </div>
 
+  <main id="main">
   <section class="panel">
     <button type="button" class="step-heading panel-toggle" aria-expanded="true" aria-controls="files-body">
       <span class="step-num">1</span>Add your files<span class="chevron" aria-hidden="true">&#9662;</span>
     </button>
     <div id="files-body" class="panel-body">
       <div class="collapsible-inner">
-      <label id="dropzone" for="file-input" class="dropzone">
-        <input type="file" id="file-input" accept="audio/*,video/*" multiple />
-        <span class="dropzone-icon" aria-hidden="true">&#8593;</span>
-        <span class="dropzone-text"><strong>Drop audio or video files here</strong><br />or click to choose files</span>
-      </label>
+      <div class="drop-pair">
+        <label id="dropzone" for="file-input" class="dropzone">
+          <input type="file" id="file-input" accept="audio/*,video/*" multiple />
+          <span class="dropzone-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
+          <span class="dropzone-title">Recordings</span>
+          <span class="dropzone-text"><strong>Drop audio or video files here</strong> or click to choose. You get a transcript with speakers and timings.</span>
+          <span class="dropzone-then">Then, in the editor: translate it into 97 languages or pseudonymize it.</span>
+        </label>
+        <label id="doc-dropzone" for="doc-input" class="dropzone">
+          <input type="file" id="doc-input" accept=".txt,.md,.csv,.tsv,.docx,.pdf" multiple />
+          <span class="dropzone-icon" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h6"/></svg></span>
+          <span class="dropzone-title">Documents</span>
+          <span class="dropzone-text"><strong>Drop a Word, PDF, txt or csv file</strong> or click to choose. No transcribing: it is ready at once under Queue &amp; results.</span>
+          <span class="dropzone-then">Then, in the editor: translate it into 97 languages or pseudonymize it.</span>
+        </label>
+      </div>
+      <fieldset class="settings-group">
+      <legend>Settings for all audio files</legend>
+      <p class="hint group-hint">The master switch: a change here applies to every file in the list below. To give one file different settings, change them in that file's own row.</p>
+      <p class="advice"><strong>For the best transcript, set the language and the number of speakers.</strong> "Detect automatically" is a fallback: detection can pick the wrong language or find too many or too few speakers, and Parakeet, the most accurate model for European languages, is only chosen when the language is set.</p>
       <div id="options" class="options">
         <div class="field">
           <label for="model">Model</label>
@@ -71,20 +98,23 @@
         </div>
         <div class="field">
           <label for="num-speakers">Speakers</label>
-          <input type="number" id="num-speakers" min="0" max="20" value="0" />
-          <p class="hint">0 = detect automatically. Know how many people speak? Enter it for much more accurate speakers. 1 skips speaker detection, which is faster.</p>
+          <input type="number" id="num-speakers" min="0" max="20" value="1" />
+          <p class="hint"><strong>Enter the number of people who speak:</strong> 2 for most interviews. 1 skips speaker detection, which is faster. 0 detects the number automatically, which often finds too many or too few.</p>
         </div>
         <div class="field">
           <label for="language">Language</label>
           <select id="language"><option value="">Detect automatically</option></select>
-          <p class="hint">Pick one if detection guesses wrong</p>
-        </div>
-        <div class="field">
-          <label for="translate">Translate to</label>
-          <select id="translate"><option value="">Don't translate</option></select>
-          <p class="hint">Transcribes in the spoken language first, then translates the text</p>
+          <p class="hint"><strong>Set the spoken language.</strong> Detecting it can guess wrong, especially in the first seconds or with accents, and keeps Automatic on Whisper.</p>
         </div>
       </div>
+      <details class="prompt-box">
+        <summary>Words to expect <small>(optional, Whisper only)</small></summary>
+        <div class="field">
+          <label for="prompt" class="visually-hidden">Words to expect</label>
+          <textarea id="prompt" rows="2" placeholder="Names, places and terms as they should be spelled, e.g. Enschede, BMS Lab, ADHD. Write it like the speech: &quot;Eh, ja, nou...&quot; keeps hesitations."></textarea>
+          <p class="hint">Guides the spelling of names and jargon, and the style. Used by Whisper on the processor; the graphics card and Parakeet ignore it. Kept only in this tab, not saved.</p>
+        </div>
+      </details>
       <details class="model-guide">
         <summary>Which model should I pick?</summary>
         <table>
@@ -98,9 +128,12 @@
         </table>
         <p>All three are the same Whisper model at different sizes, so they share languages and features; bigger just means fewer mistakes and more waiting. Not sure? Start with Standard, and rerun a file on Accurate if names or words come out wrong. Speaker detection is the same whichever you pick.</p>
         <p>On a graphics card, Accurate uses Whisper large-v3-turbo, a newer and larger model that is usually more accurate still.</p>
+        <p><strong>Parakeet v3</strong> (669 MB) is a different model for 25 European languages, Dutch, English, German and French among them. It usually makes fewer mistakes than Whisper there, finds the language itself and runs on the processor. Automatic picks it when you set the language to one of them.</p>
       </details>
-      <p class="hint">These apply to every file in the list below. To change one file only, use its own row before you start. Each file shows a rough time, which gets more accurate once a file has finished on this device. The first run also downloads the model.</p>
-      <div id="staged" hidden>
+      </fieldset>
+      <div id="staged" class="settings-group" hidden>
+        <h3 class="group-title">Per audio file</h3>
+        <p class="hint group-hint">Each row starts with the settings above; change a row to override them for that file only. Each file shows a rough time, which gets more accurate once a file has finished on this device. The first run also downloads the model.</p>
         <ul id="staged-list"></ul>
         <button type="button" id="start" class="btn">Start transcribing</button>
       </div>
@@ -114,12 +147,13 @@
     </button>
     <div id="queue-body" class="panel-body">
       <div class="collapsible-inner">
-      <p class="tab-warning">&#9888;&#65039; Your files and transcripts live only in this browser tab. Closing or reloading it loses them, including files still in progress, so download what you need first.</p>
+      <p class="tab-warning"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>Files still waiting or in progress live only in this browser tab: closing or reloading it loses them. Finished transcripts are kept in this browser unless you turn that off in Settings.</p>
       <button type="button" id="clear-done" class="btn btn-sm btn-ghost" hidden>Clear finished files</button>
-      <ul id="job-list"></ul>
+      <ul id="job-list" data-empty="No files yet. Add a recording in step 1 and it shows up here. Open a finished transcript to correct, translate or pseudonymize it."></ul>
       </div>
     </div>
   </section>
+  </main>
 
   <footer class="credits">
     <p class="credits-links">
@@ -131,7 +165,7 @@
       <li><a href="https://www.utwente.nl/en/" target="_blank" rel="noopener noreferrer"><img src="logos/utwente.png" alt="University of Twente" height="40" /></a></li>
       <li><a href="https://bmslab.utwente.nl/" target="_blank" rel="noopener noreferrer"><img src="logos/bmslab.png" alt="The BMS Lab" height="40" /></a></li>
     </ul>
-    <p class="credits-small">Built on <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener noreferrer">whisper.cpp</a> and OpenAI's Whisper models, <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener noreferrer">sherpa-onnx</a> with pyannote and NeMo speaker models, <a href="https://github.com/huggingface/transformers.js" target="_blank" rel="noopener noreferrer">Transformers.js</a> with Meta's NLLB-200 translation model and <a href="https://github.com/gzuidhof/coi-serviceworker" target="_blank" rel="noopener noreferrer">coi-serviceworker</a>. The University of Twente and BMS Lab logos belong to their owners.</p>
+    <p class="credits-small">Built on <a href="https://github.com/ggml-org/whisper.cpp" target="_blank" rel="noopener noreferrer">whisper.cpp</a> and OpenAI's Whisper models, <a href="https://github.com/k2-fsa/sherpa-onnx" target="_blank" rel="noopener noreferrer">sherpa-onnx</a> with pyannote and NeMo speaker models, <a href="https://github.com/huggingface/transformers.js" target="_blank" rel="noopener noreferrer">Transformers.js</a> with Meta's NLLB-200 translation model and Davlan's multilingual name recognition model, <a href="https://github.com/mozilla/pdf.js" target="_blank" rel="noopener noreferrer">pdf.js</a> and <a href="https://github.com/gzuidhof/coi-serviceworker" target="_blank" rel="noopener noreferrer">coi-serviceworker</a>. The University of Twente and BMS Lab logos belong to their owners.</p>
   </footer>
 
   <!-- The transcript editor: a full-page view over the file list (Back or
@@ -146,6 +180,7 @@
       <div class="editor-tools">
         <button type="button" id="find-toggle" class="btn btn-sm btn-ghost" aria-expanded="false" aria-controls="find-bar" title="Find &amp; replace (Ctrl+F)">Find</button>
         <button type="button" id="translate-toggle" class="btn btn-sm btn-ghost" aria-expanded="false" aria-controls="translate-bar" title="Translate the transcript into another language">Translate</button>
+        <button type="button" id="pseudo-toggle" class="btn btn-sm btn-ghost" aria-expanded="false" aria-controls="pseudo-bar" title="Replace names, places and contact details with placeholders">Pseudonymize</button>
         <button type="button" id="undo" class="btn btn-sm btn-ghost" title="Undo (Ctrl+Z)" disabled>Undo</button>
         <label class="speed lines-pick" title="Group lines into speaker turns, or give every sentence its own speaker and time (also used for the Word download)">Lines
           <select id="editor-layout">
@@ -181,6 +216,45 @@
       </div>
       <button type="button" id="translate-close" class="btn btn-sm btn-ghost btn-icon" aria-label="Close translate" title="Close">&#10005;</button>
     </div>
+    <div id="pseudo-bar" class="find-bar pseudo-panel" hidden>
+      <div class="pseudo-head">
+        <div>
+          <h3>Pseudonymize</h3>
+          <p class="pseudo-sub">Replaces names, places, organisations, email addresses, phone numbers, IBANs and Dutch postcodes with placeholders like [PERSON 1]. It runs in your browser (a one-time 180 MB download).</p>
+        </div>
+        <button type="button" id="pseudo-close" class="btn btn-sm btn-ghost btn-icon" aria-label="Close pseudonymize" title="Close">&#10005;</button>
+      </div>
+      <p id="pseudo-lang" class="pseudo-warn" hidden><span></span> <button type="button" class="btn btn-sm btn-ghost">Translate to English first</button></p>
+      <ol class="pseudo-steps">
+        <li>
+          <strong class="pseudo-step-title">Replace</strong>
+          <div class="pseudo-row">
+            <button type="button" id="pseudo-run" class="btn btn-sm">Replace names and details</button>
+            <span id="pseudo-status" aria-live="polite"></span>
+            <progress id="pseudo-progress" hidden></progress>
+          </div>
+          <details class="pseudo-more">
+            <summary>Optional: add names the model might miss, or reuse a key</summary>
+            <label for="pseudo-names">Always replace these, one per line (<code>PLACE: Enschede</code> for a place or organisation). Kept only until you close the tab.</label>
+            <textarea id="pseudo-names" rows="2" placeholder="Jan de Vries&#10;ORGANISATION: Medisch Spectrum Twente"></textarea>
+            <p>
+              <label class="btn btn-sm btn-ghost">Load a key <input type="file" id="pseudo-key-load" accept=".csv,text/csv" hidden /></label>
+              <span class="hint">From an earlier interview, so the same person keeps the same placeholder.</span>
+            </p>
+          </details>
+        </li>
+        <li id="pseudo-review" hidden>
+          <strong class="pseudo-step-title">Review</strong>
+          <p>The placeholders are highlighted in the transcript. The model misses some names, so read the whole text before you share it. Undo brings the names back.</p>
+        </li>
+        <li id="pseudo-keystep" hidden>
+          <strong class="pseudo-step-title">Keep the key</strong>
+          <p>The key links each placeholder to the real name. It is personal data: store it apart from the transcripts. It exists only in this tab, so download it before you leave.</p>
+          <p><button type="button" id="pseudo-key-save" class="btn btn-sm">Download the key <small>.csv</small></button> <span class="hint">Every download of this transcript also gets it as an extra <code>_pseudonymize_key.csv</code> file. Untick that in the Download menu when you share the transcript.</span></p>
+          <details id="pseudo-key" class="pseudo-key"><summary></summary><ul></ul></details>
+        </li>
+      </ol>
+    </div>
     <div class="editor-body">
       <aside class="editor-side">
         <h3>Speakers</h3>
@@ -189,7 +263,7 @@
         <details class="shortcuts">
           <summary>Keyboard shortcuts</summary>
           <dl>
-            <dt>Ctrl+Space</dt><dd>Play / pause</dd>
+            <dt>Ctrl+Space</dt><dd>Play / pause (resumes 2 seconds back)</dd>
             <dt>Enter</dt><dd>Split the line at the cursor</dd>
             <dt>Backspace</dt><dd>At the start of a line: join it to the one above</dd>
             <dt>Alt+1-9</dt><dd>Give the line to speaker 1-9</dd>
@@ -199,9 +273,9 @@
           </dl>
         </details>
       </aside>
-      <main class="editor-scroll">
+      <div class="editor-scroll">
         <article id="editor-transcript" class="page"></article>
-      </main>
+      </div>
     </div>
     <footer class="editor-player">
       <audio id="editor-audio" controls preload="metadata"></audio>
@@ -246,6 +320,10 @@
           <option value="dark">Dark</option>
         </select>
       </div>
+      <div class="field">
+        <label class="checkbox-label"><input type="checkbox" id="keep-transcripts" checked /> Keep finished transcripts in this browser</label>
+        <p class="hint">On a shared or university computer, turn this off: transcripts then live only in this tab, and those already kept here are deleted from this browser. They are stored unencrypted, readable by anyone who uses this browser profile.</p>
+      </div>
       <p class="hint">Saved in this browser.</p>
       <div class="field">
         <label>Downloaded engines and models</label>
@@ -265,10 +343,12 @@
         <li><strong>Download once.</strong> The first time, the page downloads the speech engines and the model you pick from Hugging Face. The browser keeps them, so later visits start right away.</li>
         <li><strong>Transcribe.</strong> Your file is decoded on your own computer and Whisper turns the speech into text, on the processor or, where the browser supports it, the graphics card.</li>
         <li><strong>Find the speakers.</strong> A second model (sherpa-onnx) works out who spoke when, and each sentence is given to the speaker talking at that moment.</li>
-        <li><strong>Translate, if you ask.</strong> The finished text can be translated between 97 languages with Meta's NLLB-200 model, also in the browser.</li>
+        <li><strong>Translate, if you ask.</strong> Once you've corrected it in the editor, the text can be translated between 97 languages with Meta's NLLB-200 model, also in the browser.</li>
+        <li><strong>Pseudonymize, if you ask.</strong> A name recognition model and a few patterns replace names, places, organisations and contact details with placeholders like [PERSON 1], also in the browser. It misses some, so read the text before sharing.</li>
+        <li><strong>Documents too.</strong> Word, PDF, txt and csv files skip transcription and are ready at once to open in the editor, to translate or pseudonymize. Scanned PDFs without text can't be read.</li>
         <li><strong>Edit and download.</strong> Fix words and speaker names in the editor, then download Word, CSV, JSON or SRT subtitles.</li>
       </ol>
-      <p class="hint">Finished transcripts and your edits are kept in this browser, so they are still here next time. Your recordings are never stored. Removing a file deletes its transcript.</p>
+      <p class="hint">Finished transcripts and your edits are kept in this browser, so they are still here next time, unless you turn that off in Settings. Your recordings are never stored. Removing a file deletes its transcript. Every download ends with a methods paragraph and references in APA style, naming each model used.</p>
       <div class="settings-actions"><button class="btn btn-sm">Close</button></div>
     </form>
   </dialog>
